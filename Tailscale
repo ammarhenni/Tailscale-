@@ -1,0 +1,77 @@
+name: Secure_High_Speed_RDP
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 3600
+
+    steps:
+      - name: Hardened RDP Configuration
+        run: |
+          # Enable RDP
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
+          
+          # ENFORCE NLA (Network Level Authentication) - This is the "Strong" part
+          # This prevents attackers from even reaching the login screen without credentials
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 1
+          
+          # Force high-level encryption
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "MinEncryptionLevel" -Value 3
+          
+          # Enable RDP through Windows Firewall
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+
+      - name: Create Hardened User Account
+        shell: pwsh
+        run: |
+          # Generate a 20-character complex password (Upper, Lower, Numbers, Special)
+          $chars = [char[]]'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*'
+          $password = -join ($chars | Get-Random -Count 20)
+          
+          $securePass = ConvertTo-SecureString $password -AsPlainText -Force
+          
+          # Create user with a non-obvious name
+          $username = "SecureAdmin_$(Get-Random -Maximum 999)"
+          New-LocalUser -Name $username -Password $securePass -FullName "Restricted RDP User" -Description "Secure Access"
+          
+          # Add to required groups
+          Add-LocalGroupMember -Group "Administrators" -Member $username
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member $username
+          
+          # Save to Environment (No Masking)
+          Add-Content -Path $env:GITHUB_ENV -Value "FINAL_USER=$username"
+          Add-Content -Path $env:GITHUB_ENV -Value "FINAL_PASS=$password"
+
+      - name: Deploy Tailscale Tunnel
+        run: |
+          $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
+          Invoke-WebRequest -Uri $tsUrl -OutFile "tailscale.msi"
+          Start-Process msiexec.exe -ArgumentList "/i", "tailscale.msi", "/quiet", "/norestart" -Wait
+          
+          # Connect to your private mesh network
+          # Note: Requires TAILSCALE_AUTH_KEY in your Repo Secrets
+          Start-Sleep -Seconds 5
+          & "C:\Program Files\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=secure-gh-runner
+          
+          $tsIP = (& "C:\Program Files\Tailscale\tailscale.exe" ip -4).Trim()
+          Add-Content -Path $env:GITHUB_ENV -Value "TS_IP=$tsIP"
+
+      - name: Connection Dashboard
+        shell: pwsh
+        run: |
+          Write-Host "------------------------------------------" -ForegroundColor Magenta
+          Write-Host " SECURITY DASHBOARD " -ForegroundColor White -BackgroundColor Magenta
+          Write-Host "------------------------------------------"
+          Write-Host "Tailscale IP: $env:TS_IP" -ForegroundColor Green
+          Write-Host "Username:     $env:FINAL_USER" -ForegroundColor Green
+          Write-Host "Password:     $env:FINAL_PASS" -ForegroundColor Yellow
+          Write-Host "------------------------------------------"
+          Write-Host "STATUS: Tunnel Active. NLA Enforced."
+          
+          while ($true) {
+            Write-Host "Maintaining secure session... $(Get-Date)"
+            Start-Sleep -Seconds 60
+          }
